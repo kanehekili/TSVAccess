@@ -1,0 +1,31 @@
+# Managed by Ansible - build/ansible/templates/tsvaccess.service.j2
+# Do not edit on the device, your change will be overwritten on the next run.
+#
+# {{ inventory_hostname }} ({{ tsv_location | default('?') }}): {{ 'three small LEDs, inverted GPIO' if tsv_invert else 'Ampel / relais board' }}{{ ', extra buzzer (toggled)' if tsv_buzzer else ', self-pulsing buzzer' }}{{ ', TM1637 display' if tsv_display else '' }}
+[Unit]
+Description=TSV access rfid deamon
+# Deliberately NOT network-online.target: these units bring wifi up with
+# netctl-auto, where the wait can hang and block the start (see
+# build/resources/caveats.txt). The daemon waits for the network itself and
+# shows yellow while it is down.
+After=network.target
+{% if tsv_wait_for_timesync %}
+Wants=time-sync.target
+After=time-sync.target
+{% endif %}
+# No start rate limit - a door terminal must never stop retrying.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Restart=always
+RestartSec={{ tsv_restart_sec }}s
+{% if tsv_restart_steps | int > 0 %}
+RestartSteps={{ tsv_restart_steps }}
+RestartMaxDelaySec={{ tsv_restart_max_delay }}s
+{% endif %}
+WorkingDirectory={{ tsv_app_dir }}
+ExecStart=/usr/bin/python3 {{ tsv_app_dir }}/TsvAccessModule.py{{ ' -i' if tsv_invert else '' }}{{ ' -b' if tsv_buzzer else '' }} -t {{ tsv_ntp_wait }}
+
+[Install]
+WantedBy=multi-user.target

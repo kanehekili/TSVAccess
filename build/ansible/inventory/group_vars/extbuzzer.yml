@@ -1,0 +1,6 @@
+---
+# A separate, dumb buzzer that cannot pulse itself: the app has to switch it
+# on and off, which is what -b does (RaspberryGPIO.alternateSignal).
+# Without the flag the signal pin is driven steady for 5s instead - correct
+# for the Ampel units, whose buzzer already pulses by itself.
+tsv_buzzer: true

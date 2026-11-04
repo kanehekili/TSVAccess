@@ -1,0 +1,155 @@
+---
+# Deploy the TSVAccess daemon to the door terminals.
+#
+#   ansible-playbook deploy.yml -K                        normal update
+#   ansible-playbook deploy.yml -K -e tsv_install_deps=true
+#   ansible-playbook deploy.yml -K -l tsvaccess3          one device
+#   ansible-playbook deploy.yml -K --check --diff         dry run
+#
+# Devices that are switched off or out of the VPN are skipped, not fatal.
+
+- name: Deploy TSVAccess to the door terminals
+  hosts: tsvaccess
+  gather_facts: true
+  become: true
+  ignore_unreachable: true
+
+  pre_tasks:
+    - name: Byte-compile each module before it goes anywhere
+      ansible.builtin.command:
+        cmd: "python3 -m py_compile {{ tsv_src_dir }}/{{ item }}"
+      loop: "{{ tsv_files }}"
+      delegate_to: localhost
+      run_once: true
+      become: false
+      changed_when: false
+
+    - name: One backup timestamp for the whole run (controller clock, not the Pi's)
+      ansible.builtin.set_fact:
+        tsv_stamp: "{{ lookup('pipe', 'date +%Y%m%d-%H%M%S') }}"
+      run_once: true
+      become: false
+
+  tasks:
+    - name: Ensure the application directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ tsv_app_dir }}"
+        - "{{ tsv_data_dir }}"
+        - "{{ tsv_backup_root }}"
+
+    - name: Find the modules currently running on this device
+      ansible.builtin.find:
+        paths: "{{ tsv_app_dir }}"
+        patterns: "*.py"
+        file_type: file
+      register: tsv_installed
+
+    - name: Create this run's backup folder
+      ansible.builtin.file:
+        path: "{{ tsv_backup_root }}/{{ tsv_stamp }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: tsv_installed.files | length > 0
+
+    - name: Back up what is running right now
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "{{ tsv_backup_root }}/{{ tsv_stamp }}/"
+        remote_src: true
+        mode: preserve
+      loop: "{{ tsv_installed.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Install system dependencies
+      community.general.pacman:
+        name: "{{ tsv_pacman_packages }}"
+        state: present
+        update_cache: true
+      when: tsv_install_deps | bool
+      tags: [deps]
+
+    - name: Install python dependencies
+      ansible.builtin.pip:
+        name: "{{ tsv_pip_packages + (tsv_pip_display_packages if tsv_display else []) }}"
+        state: present
+        extra_args: "{{ tsv_pip_extra_args }}"
+      when: tsv_install_deps | bool
+      tags: [deps]
+
+    - name: Install the application modules
+      ansible.builtin.copy:
+        src: "{{ tsv_src_dir }}/{{ item }}"
+        dest: "{{ tsv_app_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ tsv_files }}"
+      notify: restart tsvaccess
+
+    - name: Install the systemd unit matching this device's hardware
+      ansible.builtin.template:
+        src: tsvaccess.service.j2
+        dest: "/etc/systemd/system/{{ tsv_service }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - reload systemd
+        - restart tsvaccess
+
+    - name: Make sure the service is enabled
+      ansible.builtin.systemd_service:
+        name: "{{ tsv_service }}"
+        enabled: true
+
+    - name: List the backups kept on this device
+      ansible.builtin.find:
+        paths: "{{ tsv_backup_root }}"
+        file_type: directory
+      register: tsv_backups
+
+    - name: Drop all but the newest {{ tsv_keep_backups }} backups
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ tsv_backups.files | sort(attribute='mtime', reverse=true) }}"
+      loop_control:
+        index_var: idx
+        label: "{{ item.path | basename }}"
+      when: idx >= (tsv_keep_backups | int)
+
+    - name: Apply pending restarts now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Restart even though nothing changed
+      ansible.builtin.systemd_service:
+        name: "{{ tsv_service }}"
+        state: restarted
+      when: tsv_force_restart | bool
+
+    - name: Report what happened
+      ansible.builtin.debug:
+        msg:
+          - "deployed: {{ ansible_play_hosts | join(', ') }}"
+          - "skipped:  {{ ansible_play_hosts_all | difference(ansible_play_hosts) | join(', ') or 'none' }}"
+      run_once: true
+      become: false
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: restart tsvaccess
+      ansible.builtin.systemd_service:
+        name: "{{ tsv_service }}"
+        state: restarted

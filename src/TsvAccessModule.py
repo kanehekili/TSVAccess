@@ -37,6 +37,9 @@ class RFIDAccessor():
         self.writeTimer=None
         self.stopEvent=None
         self.configuredDevice = args.configuredDevice
+        self.ntpWait = args.ntpWait
+        self.ntpDeadline = None
+        self.ntpGaveUp = False
         # we might use a time between 8 and 22:00self.latestLocCheck=None
         self.condLock = threading.Condition()
         self.stopEvent=Event()
@@ -46,11 +49,13 @@ class RFIDAccessor():
         else:
             self.gate = RaspberryFAKE(args.invert,args.buzz)
             self.reader = RFCUSB() 
+        self.health = RaspiTools.NotReadyLight(self.gate)
+        self.health.start()
         if RaspiTools.LEDS:
             self.ledCounter=LED7()
             self.ledCounter.clear()
             self.clock=Clock(self.ledCounter.tm)
-            self.clock.runAsync()
+            self.ledCounter.text("SYnC")  # no trustworthy time to show yet
         else:
             self.ledCounter=None
         
@@ -65,13 +70,60 @@ class RFIDAccessor():
         return self.dbSystem.isConnected(self.db)
     
     def _waitForConnection(self):
+        '''Re-entrant - also the recovery path while running. Yellow keeps its
+           existing meaning (no connection to the server); red+yellow means the
+           network is up but the clock is not NTP synced yet.'''
         self.db = self.dbSystem.connectToDatabase()
-        while not self.db.isConnected():
-            self.gate.signalBrokenConnection()
-            time.sleep(2)
-            Log.warning("Try to reconnect to database...")
-            self.db=self.dbSystem.connectToDatabase()    
-        self.gate.reset()       
+        while True:
+            if not RaspiTools.hasNetwork():
+                self.health.set(False)
+                self.gate.signalBrokenConnection()
+            elif not self._clockUsable():
+                self.health.set(True)
+                self._showSyncDisplay(True)
+            elif self.db.isConnected():
+                break
+            else:
+                self.health.set(False)
+                self.gate.signalBrokenConnection()
+            if self.stopEvent.wait(2):
+                return False
+            if not self.db.isConnected():
+                Log.warning("Try to reconnect to database...")
+                self.db=self.dbSystem.connectToDatabase()
+        self.health.set(False)
+        self.ntpDeadline = None
+        self.ntpGaveUp = False
+        self.gate.reset()
+        self._showSyncDisplay(False)
+        Log.info("Accessor ready")
+        return True
+
+    def _clockUsable(self):
+        '''No RTC on the Pi: before NTP syncs, every log line and every
+           access_date carries the stale timestamp restored at boot. Wait at
+           most ntpWait seconds, then let the door work anyway.'''
+        if self.ntpWait <= 0 or RaspiTools.isTimeSynchronized():
+            return True
+        if self.ntpDeadline is None:
+            self.ntpDeadline = time.monotonic() + self.ntpWait
+            Log.warning("Clock not synchronized (%s) - waiting for NTP", datetime.now().isoformat())
+        if time.monotonic() < self.ntpDeadline:
+            return False
+        if not self.ntpGaveUp:
+            self.ntpGaveUp = True
+            Log.error("NTP did not sync within %ds - timestamps are unreliable!", self.ntpWait)
+        return True
+
+    def _showSyncDisplay(self, syncing):
+        if not self.ledCounter:
+            return
+        if syncing:
+            if self.clock.ct is not None:
+                self.clock.stop()
+            self.ledCounter.text("SYnC")
+        elif self.clock.ct is None:
+            self.clock.runAsync()
         
     def readLocation(self):
         table1 = SetUpTSVDB.LOCATIONTABLE
@@ -278,6 +330,7 @@ class RFIDAccessor():
            
 
     def shutDown(self):
+        self.health.stop()
         self.running=False
         if self.stopEvent: #None, if it couldn't even start the connection
             self.stopEvent.set() #stop ping control
@@ -336,28 +389,34 @@ def parse():
     parser.add_argument('-i', dest="invert", action='store_true', help="invert gpios")
     parser.add_argument('-b', dest="buzz", action='store_true', help= "intermittent buzzer")
     parser.add_argument('-d', dest="configuredDevice", type=str, default=None, help= "pretend device (testing only)")
+    parser.add_argument('-t', dest="ntpWait", type=int, default=180, help= "max seconds to wait for NTP clock sync (0=don't wait)")
     return parser.parse_args()
 
 if __name__ == '__main__':
     global ACCESSOR
-    signal.signal(signal.SIGINT, handleSignals) 
+    ACCESSOR = None
+    signal.signal(signal.SIGINT, handleSignals)
     signal.signal(signal.SIGTERM, handleSignals)
     signal.signal(signal.SIGHUP, handleSignals)  
     argv = sys.argv
     args = parse()
-     
+    rc = 0
     try:
         ACCESSOR = RFIDAccessor(args)
         if ACCESSOR.connect():
             ACCESSOR.runDeamon()
         else:
             Log.warning("Error not connected")
+            rc = 1
     except Exception as ex:
         Log.exception("Error in main:")
+        rc = 1
     except SystemExit as se:
         Log.warning("System exit")
     finally:
-        ACCESSOR.shutDown()  
+        if ACCESSOR:
+            ACCESSOR.shutDown()
         RaspiTools.cleanup()
-        Log.info("Accessor clean shut down")     
+        Log.info("Accessor clean shut down")
+    sys.exit(rc)
     # a.sendMail("das hat nicht gefunzt")

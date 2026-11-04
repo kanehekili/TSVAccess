@@ -1,0 +1,4 @@
+---
+# "Ampel" terminals: a relais board drives the three lamps, so the GPIOs are
+# NOT inverted. Their buzzer pulses on its own - it must not get -b.
+tsv_invert: false

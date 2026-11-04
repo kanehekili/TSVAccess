@@ -4,8 +4,9 @@ Created on Aug 24, 2023
 @author: matze
 '''
 
+import os, subprocess
 from time import sleep, localtime
-from threading import Timer
+from threading import Timer, Thread, Event
 import DBTools
 
 Log = DBTools.Log
@@ -28,6 +29,85 @@ except Exception:
 
 Log = DBTools.Log
 
+
+def hasNetwork():
+    '''Link state only - no server involved. Distinguishes "wifi down" from
+       "server down", which the db error alone cannot do reliably.'''
+    if not RASPI:
+        return True
+    try:
+        with open("/proc/net/route") as routes:
+            for line in routes.readlines()[1:]:
+                parts = line.split()
+                if len(parts) < 2 or parts[1] != "00000000":
+                    continue  # not the default route
+                try:
+                    with open("/sys/class/net/%s/operstate" % parts[0]) as state:
+                        if state.read().strip() == "up":
+                            return True
+                except OSError:
+                    return True  # route exists, link unverifiable - assume ok
+    except Exception as ex:
+        Log.warning("Cannot read network state: %s", str(ex))
+        return True  # never lock the door out on a diagnostic failure
+    return False
+
+
+# systemd-timesyncd touches this as soon as it has real network time. The Pi has
+# no RTC, so until then datetime.now() is the stale timestamp restored at boot.
+SYNC_STAMP = "/run/systemd/timesync/synchronized"
+
+def isTimeSynchronized():
+    if not RASPI:
+        return True  # dev box - trust the desktop clock
+    if os.path.exists(SYNC_STAMP):
+        return True
+    try:  # chrony/ntpd, or a systemd without the stamp file
+        out = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                             capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() == "yes"
+    except Exception as ex:
+        Log.warning("Cannot determine clock sync state: %s", str(ex))
+        return False
+
+
+class NotReadyLight(Thread):
+    '''Slow red+yellow blink while the clock cannot be trusted. Yellow alone
+       keeps its existing meaning - no connection to the server.'''
+    PERIOD = 0.6
+
+    def __init__(self, gate):
+        Thread.__init__(self, daemon=True)
+        self.gate = gate
+        self.active = False
+        self.wake = Event()
+        self.alive = True
+
+    def set(self, notReady):
+        if notReady != self.active:
+            Log.info("Not-ready light: %s", "ON" if notReady else "OFF")
+            self.active = notReady
+            self.gate.holdLights(notReady)
+            self.wake.set()
+
+    def stop(self):
+        self.alive = False
+        self.wake.set()
+
+    def run(self):
+        while self.alive:
+            self.wake.clear()
+            if not self.active:
+                self.gate.signalNotReady(False)
+                self.wake.wait()
+                continue
+            self.gate.signalNotReady(True)
+            if not self.wake.wait(self.PERIOD):
+                self.gate.signalNotReady(False)
+                self.wake.wait(self.PERIOD)
+        self.gate.signalNotReady(False)
+
+
 class RaspberryGPIO():
     PINGREEN = 2
     PINORANGE = 3
@@ -46,6 +126,7 @@ class RaspberryGPIO():
         GPIO.setup(self.PINRED, GPIO.OUT)
         GPIO.setup(self.PINORANGE, GPIO.OUT)
         GPIO.setup(self.PINSIGNAL, GPIO.OUT)
+        self.held = False  # while True the NotReadyLight owns red+yellow
         self.reset()  # GPIOS start on hi... 
         self.timer = None
         '''
@@ -142,8 +223,23 @@ class RaspberryGPIO():
         sleep(0.3)
         GPIO.output(self.PINGREEN, self.LIGHTOFF)
     
+    def signalNotReady(self, on):
+        '''Red+yellow together - a combination normal operation never shows.'''
+        state = self.LIGHTON if on else self.LIGHTOFF
+        GPIO.output(self.PINRED, state)
+        GPIO.output(self.PINORANGE, state)
+
+    def holdLights(self, hold):
+        '''While held, the pending auto-reset timers must not clear the pattern.'''
+        self.held = hold
+        if hold and self.timer:
+            self.timer.cancel()
+            self.timer = None
+
     # TODO needs timer
     def reset(self):
+        if self.held:
+            return
         GPIO.output(self.PINRED, self.LIGHTOFF)  # depends ...
         GPIO.output(self.PINGREEN, self.LIGHTOFF)
         GPIO.output(self.PINORANGE, self.LIGHTOFF)
@@ -161,6 +257,7 @@ class RaspberryFAKE():
     def __init__(self,invert,buzz):
         self.timer = None  
         self.buzz=buzz  
+        self.held = False
         if invert:
             print("INVERTING PINS")
     
@@ -202,6 +299,12 @@ class RaspberryFAKE():
         print("ORANGE checkout")
         self._restartTimer()
         
+    def signalNotReady(self, on):
+        print("NOT READY (red+yellow)", "ON" if on else "OFF")
+
+    def holdLights(self, hold):
+        self.held = hold
+
     def reset(self):
         print("RESET LIGHT")
             

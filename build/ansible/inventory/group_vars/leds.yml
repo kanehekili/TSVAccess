@@ -1,0 +1,4 @@
+---
+# Terminals with three small LEDs - those GPIOs are wired inverted, so the
+# daemon needs -i to drive them the right way round.
+tsv_invert: true

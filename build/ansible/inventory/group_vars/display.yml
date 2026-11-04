@@ -1,0 +1,6 @@
+---
+# TM1637 4-digit display fitted: shows the clock, the SYnC state while the
+# NTP clock is still unreliable, and the prepaid counter (Sauna).
+# Needs the raspberrypi-tm1637 driver, which is why the dependency step
+# installs it only for this group.
+tsv_display: true

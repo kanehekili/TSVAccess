@@ -1,0 +1,37 @@
+---
+ansible_user: alarm
+
+# --- where things live --------------------------------------------------
+tsv_app_dir:     /opt/TSVAccess
+tsv_data_dir:    "{{ tsv_app_dir }}/data"
+tsv_backup_root: "{{ tsv_app_dir }}/backup"
+tsv_src_dir:     "{{ playbook_dir }}/../../src"
+tsv_service:     tsvaccess
+
+# the four modules installAccess.sh ships
+tsv_files:
+  - DBTools.py
+  - TsvDBCreator.py
+  - RaspiTools.py
+  - TsvAccessModule.py
+
+# --- behaviour switches (override with -e) ------------------------------
+tsv_install_deps:      false   # pip/pacman only run when you ask for it
+tsv_force_restart:     false   # otherwise restart only when something changed
+tsv_keep_backups:      5
+tsv_ntp_wait:          180     # -t : seconds to wait for NTP before giving up
+tsv_wait_for_timesync: false   # add After=time-sync.target to the unit
+tsv_restart_sec:       5
+tsv_restart_steps:     5     # restart backoff, needs systemd >= 254 (fleet is 255)
+tsv_restart_max_delay: 60    # ...backing off from tsv_restart_sec to this
+
+# --- hardware defaults, overridden by the trait groups ------------------
+tsv_invert:  false   # leds      -> true  (-i)
+tsv_buzzer:  false   # extbuzzer -> true  (-b)
+tsv_display: false   # display   -> true  (TM1637)
+
+# --- dependencies (only with tsv_install_deps=true) ---------------------
+tsv_pacman_packages: [python-mysql-connector]
+tsv_pip_packages:    [RPi.GPIO, spidev, mfrc522]
+tsv_pip_display_packages: [raspberrypi-tm1637]
+tsv_pip_extra_args:  "--break-system-packages"
