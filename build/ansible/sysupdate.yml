@@ -1,0 +1,96 @@
+---
+# Operating system update for the door terminals: packages, then a reboot.
+# The application is deploy.yml's job.
+#
+#   ansible-playbook sysupdate.yml                 all devices
+#   ansible-playbook sysupdate.yml -l tsvaccess3   one device
+#
+# Devices that are switched off are reported in one line and left alone.
+
+- name: Update the operating system of the door terminals
+  hosts: tsvaccess
+  gather_facts: false
+  become: true
+
+  pre_tasks:
+    - name: Check which devices answer
+      ansible.builtin.shell: |
+        for h in {{ ansible_play_hosts | join(' ') }}; do
+          ( timeout 3 bash -c "echo > /dev/tcp/$h/22" 2>/dev/null || echo "$h" ) &
+        done
+        wait
+      args:
+        executable: /bin/bash
+      register: tsv_dead
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+      check_mode: false
+      become: false
+
+    - name: Report the devices that are off
+      ansible.builtin.debug:
+        msg: "not online: {{ tsv_dead.stdout_lines | sort | join(', ') }}"
+      run_once: true
+      when: tsv_dead.stdout_lines | length > 0
+      become: false
+
+    - name: Leave those devices alone
+      ansible.builtin.meta: end_host
+      when: inventory_hostname in tsv_dead.stdout_lines
+
+  tasks:
+    - name: pacman -Syu - upgrade the whole system
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      register: tsv_upgraded
+
+    - name: Wait for sshd - the upgrade restarts it
+      ansible.builtin.wait_for:
+        host: "{{ inventory_hostname }}"
+        port: 22
+        delay: 2
+        timeout: 120
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      become: false
+
+    - name: Forget the connection the upgrade broke
+      ansible.builtin.meta: reset_connection
+
+    - name: pacman - install the packages the daemon needs
+      community.general.pacman:
+        name: "{{ tsv_pacman_packages }}"
+        state: present
+      register: tsv_packages
+
+    - name: pip - install the wheels, rebuilt when python moved
+      ansible.builtin.pip:
+        name: "{{ tsv_pip_packages + (tsv_pip_display_packages if tsv_display else []) }}"
+        state: present
+        extra_args: "{{ tsv_pip_extra_args }}"
+      register: tsv_wheels
+
+    - name: What this run did
+      ansible.builtin.debug:
+        msg:
+          - "upgraded: {{ tsv_upgraded.packages | default([]) | length }} packages"
+          - "installed: {{ tsv_packages.packages | default([]) | join(', ') or 'nothing missing' }}"
+          - "wheels: {{ 'installed' if tsv_wheels is changed else 'nothing to do' }}"
+      become: false
+
+    - name: Reboot - the session dies with it, that is expected
+      ansible.builtin.command: systemctl reboot --no-block
+      changed_when: true
+      ignore_unreachable: true
+      when: tsv_upgraded is changed
+
+    - name: Report what happened
+      ansible.builtin.debug:
+        msg:
+          - "updated: {{ ansible_play_hosts | join(', ') }}"
+          - "skipped: {{ ansible_play_hosts_all | difference(ansible_play_hosts) | join(', ') or 'none' }}"
+      run_once: true
+      become: false
