@@ -1,20 +1,45 @@
 ---
-# Deploy the TSVAccess daemon to the door terminals.
+# Application update: copy the modules to the door terminals and restart.
+# The operating system is sysupdate.yml's job.
 #
-#   ansible-playbook deploy.yml -K                        normal update
-#   ansible-playbook deploy.yml -K -e tsv_install_deps=true
-#   ansible-playbook deploy.yml -K -l tsvaccess3          one device
-#   ansible-playbook deploy.yml -K --check --diff         dry run
+#   ansible-playbook deploy.yml                    all devices
+#   ansible-playbook deploy.yml -l tsvaccess3      one device
+#   ansible-playbook deploy.yml --check --diff     dry run
 #
 # Devices that are switched off or out of the VPN are skipped, not fatal.
 
 - name: Deploy TSVAccess to the door terminals
   hosts: tsvaccess
-  gather_facts: true
+  gather_facts: false
   become: true
-  ignore_unreachable: true
 
   pre_tasks:
+    - name: Check which devices answer
+      ansible.builtin.shell: |
+        for h in {{ ansible_play_hosts | join(' ') }}; do
+          ( timeout 3 bash -c "echo > /dev/tcp/$h/22" 2>/dev/null || echo "$h" ) &
+        done
+        wait
+      args:
+        executable: /bin/bash
+      register: tsv_dead
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+      check_mode: false
+      become: false
+
+    - name: Report the devices that are off
+      ansible.builtin.debug:
+        msg: "not online: {{ tsv_dead.stdout_lines | sort | join(', ') }}"
+      run_once: true
+      when: tsv_dead.stdout_lines | length > 0
+      become: false
+
+    - name: Leave those devices alone
+      ansible.builtin.meta: end_host
+      when: inventory_hostname in tsv_dead.stdout_lines
+
     - name: Byte-compile each module before it goes anywhere
       ansible.builtin.command:
         cmd: "python3 -m py_compile {{ tsv_src_dir }}/{{ item }}"
@@ -69,22 +94,6 @@
       loop_control:
         label: "{{ item.path | basename }}"
 
-    - name: Install system dependencies
-      community.general.pacman:
-        name: "{{ tsv_pacman_packages }}"
-        state: present
-        update_cache: true
-      when: tsv_install_deps | bool
-      tags: [deps]
-
-    - name: Install python dependencies
-      ansible.builtin.pip:
-        name: "{{ tsv_pip_packages + (tsv_pip_display_packages if tsv_display else []) }}"
-        state: present
-        extra_args: "{{ tsv_pip_extra_args }}"
-      when: tsv_install_deps | bool
-      tags: [deps]
-
     - name: Install the application modules
       ansible.builtin.copy:
         src: "{{ tsv_src_dir }}/{{ item }}"
@@ -93,6 +102,16 @@
         group: root
         mode: "0644"
       loop: "{{ tsv_files }}"
+      notify: restart tsvaccess
+
+    - name: Install the database credentials
+      ansible.builtin.copy:
+        src: "{{ tsv_src_dir }}/data/.configDistribute.json"
+        dest: "{{ tsv_data_dir }}/.config.json"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
       notify: restart tsvaccess
 
     - name: Install the systemd unit matching this device's hardware

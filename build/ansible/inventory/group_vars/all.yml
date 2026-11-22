@@ -16,7 +16,6 @@ tsv_files:
   - TsvAccessModule.py
 
 # --- behaviour switches (override with -e) ------------------------------
-tsv_install_deps:      false   # pip/pacman only run when you ask for it
 tsv_force_restart:     false   # otherwise restart only when something changed
 tsv_keep_backups:      5
 tsv_ntp_wait:          180     # -t : seconds to wait for NTP before giving up
@@ -30,8 +29,8 @@ tsv_invert:  false   # leds      -> true  (-i)
 tsv_buzzer:  false   # extbuzzer -> true  (-b)
 tsv_display: false   # display   -> true  (TM1637)
 
-# --- dependencies (only with tsv_install_deps=true) ---------------------
-tsv_pacman_packages: [python-mysql-connector]
+# --- dependencies, installed by sysupdate.yml ---------------------------
+tsv_pacman_packages: [python-mysql-connector, gcc]
 tsv_pip_packages:    [RPi.GPIO, spidev, mfrc522]
 tsv_pip_display_packages: [raspberrypi-tm1637]
 tsv_pip_extra_args:  "--break-system-packages"

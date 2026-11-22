@@ -1,21 +1,74 @@
 # TSVAccess deployment
 
-Ships the RFID daemon to the door terminals. Replaces the old routine of
-logging into each Pi, `git pull`, `installAccess.sh`, restart by hand.
+Two playbooks, run from `build/ansible`. Every run asks for the Pi's root password.
 
-What one run does per device:
+* `deploy.yml` — the **application**: copies the modules from `../../src`, restarts the daemon
+* `sysupdate.yml` — the **operating system**: installs the packages, `pacman -Syu`, pip, reboots
+
+## Prerequisites on the distributing machine
+
+* `ansible-core` and the `community.general` collection (for `pacman`)
+* a key without passphrase — `ssh-keygen -t ed25519 -f ~/.ssh/ed25519 -N "" -C tsvaccess`
+* `~/.ssh/config`: `Host tsvaccess*` → `User alarm`, `IdentityFile ~/.ssh/ed25519`
+* be on the club network or the VPN — the names come from its DNS
+* the database must listen on the LAN: `bind-address = 0.0.0.0` in `/etc/my.cnf.d/server.cnf`
+* the database needs a `pyuser@%` grant on `TsvDB`
+
+## Prerequisites on the remote devices
+
+* push the key: `ssh-copy-id -i ~/.ssh/ed25519.pub alarm@tsvaccess1`
+* connect once and answer `yes`: `ssh alarm@tsvaccess1`
+* know the device's root password — every run asks for it
+* write the database credentials into `src/data/.configDistribute.json` — the playbook ships them
+* a new device gets its packages from `sysupdate.yml`, run it before the first deploy
+
+## Usage
+
+```bash
+cd build/ansible
+
+# application
+ansible-playbook deploy.yml -l tsvaccess3       # one device
+ansible-playbook deploy.yml                     # all devices
+ansible-playbook deploy.yml --check --diff      # dry run, changes nothing
+ansible-playbook deploy.yml -e tsv_force_restart=true
+
+# operating system - ends with a reboot
+ansible-playbook sysupdate.yml -l tsvaccess3    # one device
+ansible-playbook sysupdate.yml                  # all devices, all doors down at once
+```
+
+Both playbooks first check port 22 of every device from your machine. The ones
+that do not answer are named in a single line — `not online: tsvaccess2,
+tsvaccess5` — and then left alone. No error, no retry.
+
+Always worth doing before a fleet-wide change:
+
+```bash
+ansible-playbook deploy.yml -l tsvaccess3 --check --diff
+```
+
+What `deploy.yml` does per device:
 
 1. byte-compiles the four modules **on this machine** first, so a syntax error
    never reaches seven doors
 2. copies the device's current `/opt/TSVAccess/*.py` to
    `/opt/TSVAccess/backup/<YYYYmmdd-HHMMSS>/` (newest 5 kept)
 3. installs the modules from your working copy in `../../src`
-4. installs dependencies **only if you ask** (`-e tsv_install_deps=true`)
+4. installs the database credentials from `src/data/.configDistribute.json`
 5. renders `tsvaccess.service` from that device's hardware definition
 6. `daemon-reload` + restart, but only when something actually changed
 
-Devices that are off or out of the VPN are skipped, not fatal. The last task
-prints which hosts were deployed and which were skipped.
+What `sysupdate.yml` does per device:
+
+1. `pacman -Syu`
+2. waits the few seconds the upgrade needs to put sshd back, then reconnects
+3. installs the packages the daemon needs (`python-mysql-connector`, `gcc`)
+4. installs the pip wheels — a no-op unless a python upgrade moved them
+5. prints what was upgraded, installed and rebuilt
+6. reboots if the upgrade changed anything, and does not wait for the device to come back
+
+The last task prints which hosts were deployed and which were skipped.
 
 Sources come from your working copy, not from `git pull` on the device, so
 what you tested is exactly what ships.
@@ -23,8 +76,9 @@ what you tested is exactly what ships.
 ## Layout
 
 ```
-ansible.cfg                      connection + sudo defaults
-deploy.yml                       the playbook
+ansible.cfg                      connection + become defaults
+deploy.yml                       application update
+sysupdate.yml                    operating system update
 inventory/hosts.yml              the 7 terminals and what each one is
 inventory/group_vars/all.yml     paths, file list, switches
 inventory/group_vars/relais.yml  tsv_invert: false
@@ -61,48 +115,12 @@ for 5 s.
 
 Note: tsvaccess3 is flagged `-b` but the physical buzzer is not fitted yet.
 
-## Prerequisites
-
-* `ansible-core` and the `community.general` collection (for `pacman`)
-* your SSH key on each device — Ansible cannot use a password here, there is
-  no `sshpass` installed:
-
-  ```
-  ssh-copy-id -i ~/.ssh/ed25519.pub alarm@tsvaccess1
-  ```
-
-* the `alarm` user needs sudo; it asks for the password, hence `-K` on every
-  run (`become_ask_pass` is set in `ansible.cfg`, so even ad-hoc `ansible`
-  commands will prompt)
-
-## Usage
-
-```bash
-cd build/ansible
-
-ansible-playbook deploy.yml -K                        # normal update
-ansible-playbook deploy.yml -K -l tsvaccess3          # one device
-ansible-playbook deploy.yml -K --check --diff         # dry run, changes nothing
-ansible-playbook deploy.yml -K -e tsv_install_deps=true
-ansible-playbook deploy.yml -K -e tsv_force_restart=true
-
-# dependencies only - needs BOTH the tag and the switch
-ansible-playbook deploy.yml -K --tags deps -e tsv_install_deps=true
-```
-
-Always worth doing before a fleet-wide change:
-
-```bash
-ansible-playbook deploy.yml -K -l tsvaccess3 --check --diff
-```
-
 ## Variables
 
 Set in `inventory/group_vars/all.yml`, override with `-e` or in `host_vars/`.
 
 | variable | default | meaning |
 |----------|---------|---------|
-| `tsv_install_deps` | `false` | run the pacman/pip steps |
 | `tsv_force_restart` | `false` | restart even when nothing changed |
 | `tsv_keep_backups` | `5` | backup folders kept per device |
 | `tsv_ntp_wait` | `180` | `-t`: seconds to wait for NTP before giving up |
@@ -111,6 +129,8 @@ Set in `inventory/group_vars/all.yml`, override with `-e` or in `host_vars/`.
 | `tsv_restart_steps` | `5` | `RestartSteps`; `0` disables the backoff |
 | `tsv_restart_max_delay` | `60` | `RestartMaxDelaySec`, the ceiling of the backoff |
 | `tsv_files` | 4 modules | what gets installed |
+| `tsv_pacman_packages` | `python-mysql-connector`, `gcc` | installed by `sysupdate.yml` |
+| `tsv_pip_packages` | `RPi.GPIO`, `spidev`, `mfrc522` | installed by `sysupdate.yml` |
 
 ## How the unit keeps the door alive
 
@@ -139,8 +159,8 @@ RestartMaxDelaySec=60s
 * **Backoff instead of hammering.** Without a start limit a permanently broken
   config would reconnect to the database every 5s forever. `RestartSteps`
   walks the delay 5s → 60s, so transients recover fast and real faults stay
-  quiet. **Needs systemd ≥ 254** — the fleet is on 255. On anything older the
-  unit will not load at all; set `tsv_restart_steps: 0` for such a device.
+  quiet. **Needs systemd ≥ 254** — the fleet is on 259. On anything older set
+  `tsv_restart_steps: 0`, or the unit will not load at all.
 * **No `network-online.target`.** These units bring wifi up with `netctl-auto`,
   where the wait can hang and stop the service from starting at all — see
   `../resources/caveats.txt`. The daemon waits for the network itself and
@@ -158,8 +178,7 @@ modules that were running before. Rollback is a manual copy:
 
 ```bash
 ssh alarm@tsvaccess3
-sudo cp /opt/TSVAccess/backup/20260930-101500/*.py /opt/TSVAccess/
-sudo systemctl restart tsvaccess
+su -c 'cp /opt/TSVAccess/backup/20260930-101500/*.py /opt/TSVAccess/ && systemctl restart tsvaccess'
 ```
 
 Timestamps come from **this machine's** clock, not the Pi's — the terminals
@@ -167,14 +186,20 @@ have no RTC and can be badly wrong before NTP syncs.
 
 ## Adding a device
 
-1. add it under `all.children.tsvaccess.hosts` in `hosts.yml` with its
-   `tsv_location`
-2. put it in exactly one of `relais` / `leds`
-3. add it to `extbuzzer` and/or `display` if it has them
-4. `ssh-copy-id` to it
-5. check `systemctl --version` is ≥ 254, or give it a `host_vars/<host>.yml`
-   with `tsv_restart_steps: 0`
-6. `ansible-playbook deploy.yml -K -l <host> --check --diff`
+On the device, at the console as root — plain Arch has none of it:
+
+1. `pacman -Syu --needed openssh python`
+2. `systemctl enable --now sshd`, plus whatever brings the network up (`netctl-auto`)
+3. enable SPI for the reader (`dtparam=spi=on`)
+
+From your machine:
+
+4. `ssh-copy-id -i ~/.ssh/ed25519.pub alarm@<host>`, then one plain `ssh alarm@<host>` to accept the host key
+5. add it under `all.children.tsvaccess.hosts` in `hosts.yml` with its `tsv_location`
+6. put it in exactly one of `relais` / `leds`
+7. add it to `extbuzzer` and/or `display` if it has them
+8. `ansible-playbook sysupdate.yml -l <host>` — packages and a reboot
+9. `ansible-playbook deploy.yml -l <host>` — the application
 
 ## Caveats
 
@@ -183,5 +208,5 @@ have no RTC and can be badly wrong before NTP syncs.
   instead.
 * `host_key_checking` is on. A brand new device must be in `known_hosts`
   first; one `ssh alarm@<host>` does it.
-* The dependency step is off by default on purpose. Turn it on after a fresh
-  install or a Python upgrade, not routinely.
+* `sysupdate.yml` always ends in a reboot, so without `-l` every door goes
+  down at the same time.
