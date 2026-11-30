@@ -248,7 +248,7 @@ class Model():
     LOCATIONS=[LOC_KRAFTRAUM,LOC_DOJO,LOC_MZR,LOC_NORD,LOC_SAUNA,LOC_SPIEGELSAAL]
     ACTIVITIES=[ACTIVITY_GYM,ACTIVITY_KR,ACTIVITY_SAUNA]
     SECTIONS=[SECTION_FIT,SECTION_SAUNA]
-    ACC_CODES=['KR','ÜL','GROUP','SKR0','SKR03','SKR05','SKR3','SKR03','SKR5','SKR05','SKR035'] #siehe "accesTypes" in comment
+    ACC_CODES=['KR','ÜL','GROUP','SKR0','SKR03','SKR05','SKR3','SKR03','SKR5','SKR05','SKR35','SKR035'] #siehe "accesTypes" in comment
     def __init__(self):
         pass
         

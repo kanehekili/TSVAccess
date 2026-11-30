@@ -460,8 +460,8 @@ class SetUpTSVDB():
         entries.append((5,LOC_DOJO,ACTIVITY_GYM,SECTION_FIT, "['KR','ÜL','GROUP']",2700,None,None,None))
         entries.append((6,LOC_SAUNA,ACTIVITY_SAUNA,SECTION_SAUNA,"[]",14400*4,None,None,None)) #Login every 4 hours, no logout
         entries.append((7,LOC_KRAFTRAUM,ACTIVITY_KR,SECTION_FIT, "['SKR0','SKR03','SKR05','SKR035']",900,0,"15:15:00","17:45:00")) #add 15mins delta start/end
-        entries.append((8,LOC_KRAFTRAUM,ACTIVITY_KR,SECTION_FIT, "['SKR3','SKR03','SKR035']",900,3,"15:15:00","17:45:00")) #add 15mins delta start/end
-        entries.append((9,LOC_KRAFTRAUM,ACTIVITY_KR,SECTION_FIT, "['SKR5','SKR05','SKR035']",900,5,"09:45:00","12:15:00")) #add 15mins delta start/end       
+        entries.append((8,LOC_KRAFTRAUM,ACTIVITY_KR,SECTION_FIT, "['SKR3','SKR03','SKR35','SKR035']",900,3,"15:15:00","17:45:00")) #add 15mins delta start/end
+        entries.append((9,LOC_KRAFTRAUM,ACTIVITY_KR,SECTION_FIT, "['SKR5','SKR05','SKR35','SKR035']",900,5,"09:45:00","12:15:00")) #add 15mins delta start/end
         self.db.insertMany(table, fields, entries)
         
         table = self.LOCATIONTABLE
@@ -485,7 +485,7 @@ class SetUpTSVDB():
         entries.append((12,"tsvaccess7",7)) #Special Sa
         entries.append((13,"tsvaccess7",8)) #Special Mo
         entries.append((14,"tsvaccess7",9)) #Special Do
-        entries.append((15,"tsvaccess1",0)) #Special Do
+        #entries.append((15,"tsvaccess1",0)) #Special Do
         
         #entries.append((9,"msi",0))
         #entries.append((10,"msi",7))
