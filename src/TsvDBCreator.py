@@ -726,12 +726,11 @@ class KonfigEntry():
         now=datetime.now()
         currTime=now.time()
 
-        if self.weekday:
+        if self.weekday is not None:
             if now.weekday()!= self.weekday: #Mon=0, Sun=6
-                print("wrong weekday:",self.weekday)
                 return False
         
-        if not self.startTime or not self.endTime:
+        if self.startTime is None or self.endTime is None:
             return True
         return currTime >= self.startTime and currTime <= self.endTime
 

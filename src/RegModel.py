@@ -189,11 +189,14 @@ class Registration():
             return
         # only create a section if KR or group -notfall
         # section lesen - nur wenn notig und nicht leer
-        stmt = "select paySection from Konfig where groups like '%%%s%%'" % (key) 
+        #groups is stored as "['KR','ÜL']" - match the quoted code, so KR does not hit SKR0
+        stmt = "select distinct paySection from Konfig where groups like '%%''%s''%%'" % (key)
         rows = self.db.select(stmt)
         if len(rows) < 1:
             return;
         section = rows[0][0]
+        if len(rows) > 1:
+            Log.warning("Access code %s maps to %d paysections %s - using %s for member %d", key, len(rows), [r[0] for r in rows], section, mbr.id)
         fields = ('mitglied_id', 'section')
         data = [(mbr.id, section)]
         self.db.insertMany(SetUpTSVDB.BEITRAGTABLE, fields, data)
